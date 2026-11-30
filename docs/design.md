@@ -161,76 +161,51 @@ statements followed by a succeeding one).
 - **No statement cache.** An LRU `Map[String, Stmt]` in the cell
   state is the obvious optimisation, deferred until a fixture shows
   the prepare/finalize-per-call cost matters.
-- **No restart-on-failure for SQLite.** Deliberate, not deferred —
-  see §*Why restart-on-failure is a not-goal for SQLite* below.
-- **No connection pool.** A pool is a set of supervised connections;
-  it only earns its keep once supervision (restart) does, which —
-  for SQLite — it does not (see below). Revisit with the Postgres
-  driver.
+- **No connection pool.** One connection per cell.
 - **No nested transactions / isolation modes.** `with_tx` ships
   (see below) but is single-level and deferred-`BEGIN` only;
   savepoint nesting and IMMEDIATE/EXCLUSIVE modes are follow-ups.
 
-## Why restart-on-failure is a not-goal for SQLite
+## The supervised client
 
-The README's foundational principle says connections are
-long-running stateful entities that ahu cells and *restart helpers*
-exist for. The cell part is realised (`with_client`). The restart
-part is **intentionally not** — for SQLite it would be theatre, and
-shipping it would violate "few forms, each with clear intent".
+`with_supervised_client` reopens the database when the cell faults.
+SQLite is embedded, so there is no connection that drops: a busy lock
+or a full disk comes back as an `Err` from the call that hit it, and
+the cell lives on. What a restart covers is a fault in the cell itself,
+which on `with_client` leaves every later call waiting for a reply.
 
-The reasoning, end to end:
+### The cell does not die
 
-1. **SQLite is embedded, not remote.** There is no connection that
-   "drops" the way a TCP connection to Postgres does. The real
-   failure modes are: `SQLITE_BUSY` (lock contention), disk full,
-   file corruption, and a fiber panic from a genuine bug.
+A fiber learns of another's exit as a `String` on a trap-exit mailbox,
+which a cell whose mailbox takes `SqlMsg` cannot receive. So the cell
+is not what faults. It runs each request on a worker fiber linked to an
+overseer that traps exits, and takes back the new state from the worker
+or, on a fault, closes the connection and opens the file again. The pid
+callers hold never changes and no request is queued behind a dead cell.
+The price is two fibers per request, which `with_client` does not pay.
 
-2. **Every transient failure is already handled per-operation.**
-   `BUSY` and disk-full come back as `Err(msg)` in `SqlReply` from
-   the operation that hit them; the cell survives (each op prepares
-   and finalizes its own statement — see §*Liveness under failure*).
-   Re-opening the connection does not cure a lock or a full disk, so
-   a restart would not help these.
+ahu's `restartable_cell` does not fit: it shares one row variable
+between the cell's step and its driver, so the step's `Ffi` would reach
+the caller's body.
 
-3. **The only failure a restart *could* catch is a deterministic
-   FFI panic** — and that is exactly the failure you must NOT retry.
-   Re-running the same statement that just segfaulted the fiber
-   re-triggers the same panic. Restarting a deterministic crash is
-   a crash loop, not recovery.
+### What a restart does not keep
 
-4. **Restart mid-transaction silently breaks atomicity.** If a cell
-   re-opened its connection mid-`with_tx`, the open `BEGIN` is lost
-   and the partial writes either committed or vanished with no
-   signal to the caller. A connection that fails mid-tx must be
-   *poisoned* (the `with_tx` caller gets `Err`), not transparently
-   restarted. Transparent restart and transactional atomicity are
-   in direct tension; atomicity wins (Tier 1: safety beats
-   ergonomics).
+The new connection starts empty: no cached statements, no cursors, no
+per-connection settings. Cursor ids keep counting, so an old id is
+unknown and never names a newer cursor.
 
-5. **There is also an upstream blocker** (see
-   `docs/known-regressions.md`): ahu's `restartable_cell` is built
-   on `with_cell`, which shares one row variable between step and
-   driver. Our step carries `Ffi`; routing it through
-   `restartable_cell` would force the driver — and henua's body
-   above it — to carry `Ffi` too, breaking the FFI seal that is the
-   whole point of the client. A restart helper that hand-spawns the
-   cell with `spawn_actor` (the way `with_client` does) is needed
-   first, and that lives in ahu, not kohau.
+A transaction open at the fault is rolled back with the connection.
+Letting the next statements run would commit them one by one inside a
+`with_tx` body that believes it is atomic, so the cell refuses every
+call until the `ROLLBACK` or `COMMIT` that ends the transaction. The
+rollback succeeds; the commit fails.
 
-**When restart becomes real: the Postgres driver.** A network
-connection genuinely drops, and re-establishing it *is* recovery.
-The correct shape then — confirmed by design review — is that the
-cell's state is the **reconnection recipe** (the connection
-`path`/DSN), never the live handle: "reset to initial" must mean
-"open a fresh connection", which only works if `initial` is the
-recipe, not a dead `Int`. Restart will still be unsafe mid-tx; the
-poison-on-mid-tx-failure rule from point 4 carries over.
+### The limit
 
-Until then, the realistic liveness tool is not restart but a
-**reply timeout** on `ask` (a caller detects a reply that never
-arrives and decides what to do) — an `ask_timeout` follow-up pays
-off sooner than restart for the embedded case.
+A fault that follows from the request itself repeats if the caller
+retries it. The restart limit bounds that: once it is spent, every call
+fails with `CLIENT_GAVE_UP`. The worker is never retried by the client;
+the caller decides.
 
 ## Transactions (`with_tx`)
 
