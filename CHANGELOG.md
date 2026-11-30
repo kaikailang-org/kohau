@@ -5,10 +5,11 @@ follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/) once
 1.0.0 ships.
 
-## [Unreleased]
+## [0.7.0] — 2026-11-30
 
-Needs kaikai 0.201.5 or later for the supervised client: on earlier
+The supervised client needs kaikai 0.201.5 or later: on earlier
 releases `Link` can crash a program that runs on more than one thread.
+Verified on kaikai 0.202.0.
 
 ### Added
 
