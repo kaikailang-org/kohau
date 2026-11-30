@@ -62,14 +62,16 @@ fn interrupt_now_and_then(db: Db, tries: Int) : Unit / Ffi + Clock = if tries > 
   ()
 }
 
-# A query blocked in one step on another fiber, stopped from this one.
-# The interrupt repeats because the first may land before the other
-# fiber has started stepping, when it is a no-op.
+# A query blocked in one step on a fiber, stopped from a second one:
+# `main` cannot move off a thread the query is blocking. The interrupt
+# repeats because the first may land before the query has started
+# stepping, when it is a no-op.
 fn interrupt_from_another_fiber(db: Db) : Unit / Ffi + Stdout + Spawn + Clock {
   let start = time.monotonic()
   let rc = nursery { n ->
     let f = n.spawn(() => step_once(db, grind_sql(200000000)))
-    interrupt_now_and_then(db, 10)
+    let stopper = n.spawn(() => interrupt_now_and_then(db, 10))
+    n.await(stopper)
     n.await(f)
   }
   let took = time.duration_to_nanos(time.elapsed_since(start, time.monotonic()))

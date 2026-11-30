@@ -379,7 +379,9 @@ extern "C" fn kai_sqlite_set_progress_limit(h: Int, n_steps: Int) : I32 / Ffi
 # Stop the statement running on this connection: its `step` returns
 # `SQLITE_INTERRUPT`, and the connection stays usable. Meant to be
 # called from another fiber while one is blocked in `step`, which
-# needs `KAI_THREADS` above 1. A no-op when nothing is running, so it
+# needs `KAI_THREADS` above 1. Call it from a spawned fiber: `main`
+# never leaves its thread, and may not run again until a statement
+# blocking that thread ends. A no-op when nothing is running, so it
 # cannot pre-empt a statement that has not started.
 #[unstable]
 pub fn interrupt(h: Db) : Unit / Ffi = kai_sqlite_interrupt(h.raw)
