@@ -89,6 +89,12 @@ the typed helpers:
   set a chunk at a time, never holding more than one chunk. For
   scans too large to materialise; `open_cursor` / `fetch_chunk` /
   `close_cursor` sit underneath it.
+- `with_supervised_client(path, limit, body)` — `with_client` whose
+  cell survives its own faults: it reopens the file, fails the call in
+  flight with `CLIENT_RESTARTED`, and fails any transaction it took
+  down until `ROLLBACK` or `COMMIT`. Past `limit` restarts every call
+  fails with `CLIENT_GAVE_UP`. Needs kaikai 0.201.5 or later.
+  `fault(c, reason)` provokes a restart in a test.
 - `cache_stats(c)` — compiled-statement count and cache occupancy.
 - `close(c)` — tell the cell to close the connection and exit.
 
@@ -208,8 +214,8 @@ function form (`open`, `execute`, `prepare`, `close` operating
 directly on the FFI/wire handle) and a cell-based wrapper form
 (`with_client(config, body)`) that runs the client inside an ahu
 cell with proper connection lifecycle and, as they land, statement
-caching and restart-on-failure semantics. Postgres has the first
-piece of the latter today in `with_reconnecting_client`.
+caching and restart-on-failure semantics. SQLite has the latter in
+`with_supervised_client`, Postgres in `with_reconnecting_client`.
 
 This is not optional. Implementations that bypass ahu — connection
 state stored in globals, raw `spawn` for background work, ad-hoc
@@ -283,8 +289,7 @@ What is still open:
 - **Rows arrive as text.** Every column is read through
   `column_text`, so a BLOB needs `hex()` around it to come back
   byte-exact. A typed row protocol would change the reply shape.
-- **No connection pool**, and no restart-on-failure — the Postgres
-  client has the first version of the latter.
+- **No connection pool.**
 
 ## Postgres — libpq today, native wire protocol still the goal
 

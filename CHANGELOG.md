@@ -5,6 +5,36 @@ follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/) once
 1.0.0 ships.
 
+## [Unreleased]
+
+Needs kaikai 0.201.5 or later for the supervised client: on earlier
+releases `Link` can crash a program that runs on more than one thread.
+
+### Added
+
+- **`client.with_supervised_client(path, limit, body)`** is a
+  `with_client` whose cell survives its own faults. It reopens the
+  file, answers the call in flight with `client.CLIENT_RESTARTED`, and
+  keeps its pid. A cursor of the old connection fails as unknown, and a
+  transaction lost to a restart fails until its `ROLLBACK` or `COMMIT`.
+  Past `limit` restarts every call fails with `client.CLIENT_GAVE_UP`.
+- **`client.fault(c, reason)`** faults a supervised cell, to exercise
+  the code that handles a restart.
+- **`sqlite.close_all(db)`** finalizes every live statement and closes
+  the connection; **`sqlite.autocommit(db)`** tells whether it is
+  outside a transaction.
+
+### Changed
+
+- `SqlMsg` gains the variant `Fault`, so an exhaustive match on it
+  needs one more arm.
+
+### Fixed
+
+- The documentation of `sqlite.interrupt` says to call it from a
+  spawned fiber: called from `main`, it can arrive only after the
+  statement it meant to stop.
+
 ## [0.6.0] — 2026-11-25
 
 One breaking change to the SQLite client's effect rows; see *Changed*.
